@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { resolveEndpoints } from '../utils/url'
+import { describeConnectionError, isNetworkLevelError } from '../utils/connectionDiagnostics'
 import i18n from '../i18n'
 
 export interface StreamChatInput {
@@ -480,6 +481,11 @@ export function useChatStreaming() {
                 }
             }
             console.error('Error sending streaming message:', error)
+            if (isNetworkLevelError(error)) {
+                // CORS／網路層失敗（fetch 只拋出 "Failed to fetch"）：轉為含修復指引的診斷訊息
+                const failedSettings = input.settings || {}
+                throw new Error(describeConnectionError(error, failedSettings.type || 'ollama', failedSettings.apiUrl || 'http://localhost:11434'))
+            }
             throw error
         } finally {
             abortControllerRef.current = null

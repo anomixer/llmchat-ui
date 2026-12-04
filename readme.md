@@ -7,7 +7,7 @@
 ![介面截圖](./public/screenshot-1.png)
 
 > [!NOTE]
-> - 本專案是母專案 [LLMChat](https://github.com/anomixer/llmchat) 的純前端客戶端（免伺服器）版本。詳細的開發者 API 連線規格與版本演進歷程，請參閱 [API 對接文件](api.md) 與 [更新日誌 CHANGELOG.md](CHANGELOG.md)。
+> - 本專案是母專案 [LLMChat](https://github.com/anomixer/llmchat) 的純前端客戶端（免伺服器）版本。開發者 API 連線規格、CORS 除錯知識與版本演進歷程，已整併至 [AGENTS.md](AGENTS.md)。
 > - 💡 純前端版暫不支援自訂聯網搜尋功能。
 
 ### 🌟 功能特色
@@ -57,6 +57,18 @@ npm run dev
 由於本專案為純前端應用：
 1. **本地執行 Ollama**：在本地調用 Ollama 時，必須確保設定環境變數 `OLLAMA_ORIGINS="*"` 啟動，否則瀏覽器會因跨來源請求 (CORS) 阻擋連線。
 2. **雲端 API 密鑰**：若直接在瀏覽器呼叫 OpenAI、Gemini 或 GitHub Models 的官方雲端 API，請確認您的瀏覽器已啟用 CORS 繞過插件（例如安裝 Chrome 擴充套件 「Allow CORS: Access-Control-Allow-Origin」並啟用），或者使用自建的反向代理伺服器（CORS Proxy）以轉發請求。所有密鑰與 Token 將安全儲存於您的本機網頁快取 (`localStorage`)，絕不上傳到任何第三方伺服器。
+3. **本地推理引擎（vLLM／SGLang／LM Studio）**：
+   - **vLLM 預設「完全不允許」瀏覽器跨來源存取**（`allowed_origins` 預設為空清單）。因此從 GitHub Pages／Vercel 等已部署頁面連線本機 vLLM 時，獲取模型與發送對話都會被 CORS 阻擋——**這與 URL 填 `localhost` 或 `127.0.0.1` 無關**，因為阻擋與否取決於「頁面來源」（origin），而不是位址。啟動 vLLM 時需明確放行：
+     ```bash
+     # 允許所有來源（最寬鬆）
+     vllm serve <模型> --allowed-origins '["*"]'
+
+     # 或只放行你的部署網址（較安全）
+     vllm serve <模型> --allowed-origins '["https://你的帳號.github.io"]'
+     ```
+     Windows PowerShell 請以單引號包住 JSON 陣列；cmd 則寫成 `--allowed-origins "[\"*\"]"`。
+   - **SGLang 與 LM Studio 目前沒有內建 CORS 開關**，請用反向代理（Caddy／nginx）附加 CORS 回應標頭轉發，或改在本機執行本介面（`npm run dev`）以避開跨來源限制。
+   - 本介面在連線失敗時，會依供應商顯示上述對應的修復指引（含混合內容、私有網路存取等環境偵測）。
 
 *提示：專案配置了先進的智慧端點解析器 (`resolveEndpoints`)，會自動清理與辨識 API URL 後置的路徑（如 `/chat/completions`、`/v1/chat/completions` 或 `/v1beta/openai`），並自動拼接對應的 models 與 chat 接口。這能完美相容於各種自定義 Proxy 代理網址、Google Gemini OpenAI 相容 Gateway、以及 Vercel/Cloudflare AI Gateway。*
 

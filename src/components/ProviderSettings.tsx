@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react'
 import { Check, AlertCircle, Loader2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { resolveEndpoints } from '../utils/url'
+import { describeConnectionError } from '../utils/connectionDiagnostics'
 
 interface Provider {
     name: string
@@ -148,7 +149,10 @@ export const ProviderSettings: React.FC<ProviderSettingsProps> = ({
                 } else {
                     if (apiKey) {
                         headers['Authorization'] = `Bearer ${apiKey}`
-                    } else {
+                    } else if (selectedProvider.type === 'ollama' || selectedProvider.type === 'ollama-cloud') {
+                        // Ollama 系維持自訂標頭以觸發 CORS 預檢、確保送出 Origin（v260611 修正）。
+                        // 其他 OpenAI 相容服務（vLLM/SGLang/LM Studio 等）改用無自訂標頭的「簡單請求」，
+                        // 避免不必要的預檢讓 CORS 失敗條件變多。
                         headers['X-Requested-With'] = 'XMLHttpRequest'
                     }
                 }
@@ -170,7 +174,7 @@ export const ProviderSettings: React.FC<ProviderSettingsProps> = ({
         } catch (error: any) {
             console.error('Connection check error:', error)
             setConnectionStatus('error')
-            setConnectionMessage(`${t('admin.llm.testFailed')}。${t('admin.llm.corsHint')}`)
+            setConnectionMessage(`${t('admin.llm.testFailed')}\n${describeConnectionError(error, selectedProvider.type, baseUrl)}`)
         } finally {
             setIsChecking(false)
         }
@@ -223,7 +227,7 @@ export const ProviderSettings: React.FC<ProviderSettingsProps> = ({
                 const headers: Record<string, string> = {}
                 if (apiKey) {
                     headers['Authorization'] = `Bearer ${apiKey}`
-                } else {
+                } else if (selectedProvider.type === 'ollama' || selectedProvider.type === 'ollama-cloud') {
                     headers['X-Requested-With'] = 'XMLHttpRequest'
                 }
                 const response = await fetch(modelsUrl, {
@@ -249,7 +253,7 @@ export const ProviderSettings: React.FC<ProviderSettingsProps> = ({
             }
         } catch (error: any) {
             console.error('Fetch models error:', error)
-            setFetchError(`❌ ${t('admin.llm.fetchModelsFailed', '獲取模型失敗，請檢查 API 設定與 CORS 限制。')}`)
+            setFetchError(`❌ ${t('admin.llm.fetchModelsFailed', '獲取模型失敗，請檢查 API 設定與 CORS 限制。')}\n${describeConnectionError(error, selectedProvider.type, baseUrl)}`)
         } finally {
             setIsFetchingModels(false)
         }
@@ -429,7 +433,7 @@ export const ProviderSettings: React.FC<ProviderSettingsProps> = ({
                         </button>
                     </div>
                     {fetchError && (
-                        <p className="text-xs text-red-400 mt-1">{fetchError}</p>
+                        <p className="text-xs text-red-400 mt-1 whitespace-pre-line">{fetchError}</p>
                     )}
                 </div>
 
@@ -580,7 +584,7 @@ export const ProviderSettings: React.FC<ProviderSettingsProps> = ({
                     ) : connectionStatus === 'error' ? (
                         <AlertCircle className="w-5 h-5 flex-shrink-0" />
                     ) : null}
-                    <span className="break-all">{connectionMessage}</span>
+                    <span className="break-all whitespace-pre-line">{connectionMessage}</span>
                 </div>
             )}
         </div>

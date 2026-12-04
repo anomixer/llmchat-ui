@@ -334,7 +334,8 @@ const App: React.FC = () => {
                     const headers: Record<string, string> = {}
                     if (apiKey) {
                         headers['Authorization'] = `Bearer ${apiKey}`
-                    } else {
+                    } else if (providerType === 'ollama' || providerType === 'ollama-cloud') {
+                        // Ollama 系保留自訂標頭觸發 CORS 預檢；其他 OpenAI 相容服務用簡單請求，減少 CORS 失敗條件
                         headers['X-Requested-With'] = 'XMLHttpRequest'
                     }
                     const response = await fetch(modelsUrl, {
@@ -1862,7 +1863,9 @@ const App: React.FC = () => {
                                 <X className="w-5 h-5" />
                             </button>
                         </div>
-                        <div className="max-h-[70vh] overflow-y-auto pr-2 custom-scrollbar">
+                        {/* p-1 讓 focus ring（2px box-shadow）有溢出空間：overflow-y-auto 會連同水平方向一起裁剪，
+                            左側無 padding 時輸入框左緣的 ring 會被切掉（pr-2 原本只護右側捲軸邊） */}
+                        <div className="max-h-[70vh] overflow-y-auto p-1 pr-2 custom-scrollbar">
                             <ProviderSettings
                                 currentProvider={{
                                     type: settings.type || 'ollama',

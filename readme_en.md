@@ -11,7 +11,7 @@ A modern, glassmorphic LLM client interface running entirely in your browser. It
 ![Screenshot](./public/screenshot-2.png)
 
 > [!NOTE]
-> - This project is the pure client-side (serverless) version of the parent project [LLMChat](https://github.com/anomixer/llmchat). For developer API schemas and release notes, please refer to the [API Document](api.md) and [CHANGELOG.md](CHANGELOG.md).
+> - This project is the pure client-side (serverless) version of the parent project [LLMChat](https://github.com/anomixer/llmchat). Developer API schemas, CORS troubleshooting knowledge, and release notes have been consolidated into [AGENTS.md](AGENTS.md).
 > - **Note**: The pure client-side version does not support custom web search/crawler functionality for now.
 
 [![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fanomixer%2Fllmchat-ui)
@@ -66,6 +66,18 @@ Because LLMChat-UI runs entirely in the browser, direct cloud API connections (e
 2. You use a browser extension to bypass CORS policies (e.g., "Allow CORS: Access-Control-Allow-Origin").
 3. You run a local CORS reverse-proxy for cloud APIs.
 4. You configure your own proxy server endpoint in settings.
+5. **Local inference engines (vLLM / SGLang / LM Studio)**:
+   - **vLLM disallows cross-origin browser access by default** (`allowed_origins` defaults to an empty list). Connecting to a local vLLM from a deployed page (GitHub Pages / Vercel) will therefore be blocked by CORS — for both model listing and chat — **regardless of whether the URL is `localhost` or `127.0.0.1`**, because what matters is the *page's origin*, not the address. Start vLLM with an explicit allowlist:
+     ```bash
+     # Allow all origins (most permissive)
+     vllm serve <model> --allowed-origins '["*"]'
+
+     # Or allow only your deployed site (safer)
+     vllm serve <model> --allowed-origins '["https://yourname.github.io"]'
+     ```
+     In Windows PowerShell, wrap the JSON array in single quotes; in cmd, write `--allowed-origins "[\"*\"]"`.
+   - **SGLang and LM Studio have no built-in CORS switch** — put them behind a reverse proxy (Caddy / nginx) that adds CORS response headers, or run this UI locally (`npm run dev`) to avoid cross-origin requests entirely.
+   - When a connection fails, this UI shows provider-specific fix instructions (including mixed-content and private-network-access detection).
 
 *Tip: The client features an advanced endpoint resolver (`resolveEndpoints`). It automatically cleans up any base URL suffixes (such as `/chat/completions`, `/v1/chat/completions`, or `/v1beta/openai`) to correctly deduce the chat completion and model listing endpoints. This enables full compatibility with custom proxy servers, Google Gemini's OpenAI-compatible gateways, and Vercel/Cloudflare AI Gateways.*
 
