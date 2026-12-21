@@ -23,7 +23,7 @@ A modern, glassmorphic LLM client interface running entirely in your browser. It
 - **Direct API Connectivity**: Direct connection to local Ollama (`http://localhost:11434`) or cloud providers (OpenAI, DeepSeek, Groq, or any OpenAI-compatible API URL).
 - **DeepSeek R1 & Reasoning Support**: Beautiful display of reasoning steps for thinking models (e.g. DeepSeek R1), with collapsible reasoning/thinking blocks.
 - **Glassmorphic UI**: High-end glassmorphism design with responsive dark/light/system theme modes, featuring a spacious 2x2 grid layout for AI provider configurations.
-- **Rich Generation Controls**: Fine-tune your AI responses with comprehensive parameters including Temperature, Top P, Top K, and Max Context Size.
+- **Rich Generation Controls**: Fine-tune your AI responses with Temperature, Top P, Top K, Max Context Size, and Max Completion Tokens. Max Completion Tokens defaults to half of Max Context Size; fetching or switching an Ollama model auto-fills Max Context Size from the engine's actually loaded context length (`/api/ps`), while Custom Providers / OpenAI-compatible endpoints read context metadata from the model list (falling back to probing common engine endpoints) when available.
 - **Context Usage Indicator & Chat Compaction**: A live indicator next to the model selector shows the current conversation's token usage (`xxxK (nnn%)`), and the `/compact` command (or clicking the indicator) auto-summarizes history to free up context space and avoid hitting token limits on long conversations.
 - **Rich Interaction**: Supports voice speech-to-text input, text-to-speech audio outputs, file attachments (context sharing), code blocks copy-pasting, and markdown rendering.
 - **Multilingual UI**: 5 languages supported (zh-TW, zh-CN, English, Japanese, Korean), switchable instantly in the settings panel.
@@ -43,21 +43,69 @@ A modern, glassmorphic LLM client interface running entirely in your browser. It
 npm install
 ```
 
-#### 2. Configure Local Settings (Optional)
-Copy `.env.example` to `.env` to configure your build-time default settings:
-```bash
-cp .env.example .env
-```
-Available properties:
-- `VITE_DEFAULT_PROVIDER_TYPE`: The default provider (`ollama`, `openai`, `deepseek`, `groq`, `custom`).
-- `VITE_OLLAMA_API_URL`: The default URL for Ollama service.
-- `VITE_DEFAULT_MODEL`: The default model name to start with.
-
-#### 3. Run Development Server
+#### 2. Run Development Server
 ```bash
 npm run dev
 ```
-Open `http://localhost:3000` to start chatting!
+Open `http://localhost:3000` in your browser
+
+#### 3. Connect to LLM Engine
+
+**Option A: Local Ollama (Recommended for Beginners)**
+```bash
+# In another terminal, start Ollama (no CORS setup needed)
+ollama serve
+
+# Download a model (if you haven't)
+ollama pull qwen2.5:7b
+```
+Frontend: Settings → Configure API → Select "Ollama" → URL `http://127.0.0.1:11434` → Test Connection → Fetch Models → Save
+
+**Option B: vLLM (High Performance)**
+```bash
+# Install
+pip install vllm
+
+# Start (no CORS setup needed)
+vllm serve Qwen/Qwen2.5-7B-Instruct
+```
+Frontend: Settings → Configure API → Select "vLLM" → URL `http://127.0.0.1:8000/v1` → Fetch Models → Save
+
+**Option C: SGLang (Fast Inference)**
+```bash
+# Install
+pip install "sglang[all]"
+
+# Start (no CORS setup needed)
+python -m sglang.launch_server --model-path Qwen/Qwen2.5-7B-Instruct --port 30000
+```
+Frontend: Settings → Configure API → Select "SGLang" → URL `http://127.0.0.1:30000/v1` → Fetch Models → Save
+
+**Option D: LM Studio (GUI Interface)**
+1. Download & Install: https://lmstudio.ai/
+2. Local Server → Select Model → Start Server (port 1234)
+3. Frontend: Settings → Configure API → Select "LM Studio" → URL `http://127.0.0.1:1234/v1` → Fetch Models → Save
+
+**Option E: Cloud APIs (OpenAI / DeepSeek / Groq)**
+- Get API Key (e.g., https://platform.openai.com/api-keys)
+- Frontend: Settings → Configure API → Select Provider → Enter API Key → Fetch Models → Save
+
+#### 4. Environment Variables (Optional)
+```bash
+cp .env.example .env
+```
+Customize default provider, URL, model name, etc.
+
+**Development Environment Benefits**:
+- ✅ **Automatic Proxy Forwarding**: When running `npm run dev` locally, the frontend automatically forwards requests to local engines (Ollama / vLLM / SGLang / LM Studio — any port or host) via Vite proxy, **completely avoiding CORS cross-origin issues** without needing to set `OLLAMA_ORIGINS` or `--allowed-origins`; Custom Provider / remote HTTP(S) API URLs are forwarded through the same dynamic `/proxy/api` dev proxy (development mode only).
+- ✅ **Supported Default Ports**:
+  - Ollama: `http://127.0.0.1:11434`
+  - vLLM: `http://127.0.0.1:8000`
+  - SGLang: `http://127.0.0.1:30000`
+  - LM Studio: `http://127.0.0.1:1234`
+  - llama-server: `http://127.0.0.1:8080`
+- ✅ **Auto-Detection & Conversion**: Any HTTP(S) API URL (not limited to the default addresses above) is automatically wrapped as `/proxy/api?target=...` in development without manual configuration.
+- ⚠️ **Deployment Reminder**: When deployed to static platforms like GitHub Pages / Vercel / Netlify, the proxy mechanism is no longer active. You must follow the "API Configuration & CORS" section below to configure CORS support for each engine.
 
 ### ⚙️ API configuration & CORS
 
@@ -66,6 +114,7 @@ Because LLMChat-UI runs entirely in the browser, direct cloud API connections (e
 2. You use a browser extension to bypass CORS policies (e.g., "Allow CORS: Access-Control-Allow-Origin").
 3. You run a local CORS reverse-proxy for cloud APIs.
 4. You configure your own proxy server endpoint in settings.
+- **Development mode exception**: When running `npm run dev`, any HTTP(S) API URL is automatically forwarded through the Vite dev proxy (`/proxy/api`), so local engines on non-default ports, Custom Providers, and remote APIs avoid browser CORS in development. This proxy is inactive in production builds, where the API server must allow CORS (or sit behind a reverse proxy).
 5. **Local inference engines (vLLM / SGLang / LM Studio)**:
    - **vLLM disallows cross-origin browser access by default** (`allowed_origins` defaults to an empty list). Connecting to a local vLLM from a deployed page (GitHub Pages / Vercel) will therefore be blocked by CORS — for both model listing and chat — **regardless of whether the URL is `localhost` or `127.0.0.1`**, because what matters is the *page's origin*, not the address. Start vLLM with an explicit allowlist:
      ```bash

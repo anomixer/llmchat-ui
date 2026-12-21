@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { resolveEndpoints } from '../utils/url'
 import { describeConnectionError, isNetworkLevelError } from '../utils/connectionDiagnostics'
+import { getProxiedUrl } from '../utils/devProxy'
 import i18n from '../i18n'
 
 export interface StreamChatInput {
@@ -195,7 +196,9 @@ export function useChatStreaming() {
 
             let response: Response
 
+            // 先依原始 URL 解析端點，再於開發環境透過 proxy 轉發最終 URL
             const { chatUrl, isOllamaNative } = resolveEndpoints(providerType, apiUrl)
+            const actualChatUrl = getProxiedUrl(chatUrl)
 
             if (isOllamaNative) {
                 // Clean base64 prefixes from images if present
@@ -211,7 +214,7 @@ export function useChatStreaming() {
                 if (apiKey) {
                     ollamaHeaders['Authorization'] = `Bearer ${apiKey}`
                 }
-                response = await fetch(chatUrl, {
+                response = await fetch(actualChatUrl, {
                     method: 'POST',
                     headers: ollamaHeaders,
                     body: JSON.stringify({
@@ -235,7 +238,8 @@ export function useChatStreaming() {
                             temperature: settings.temperature ?? 0.7,
                             top_p: settings.topP ?? 0.9,
                             top_k: settings.topK ?? 40,
-                            ...(settings.maxTokens ? { num_ctx: settings.maxTokens } : {})
+                            ...(settings.maxTokens ? { num_ctx: settings.maxTokens } : {}),
+                            ...(settings.maxCompletionTokens ? { num_predict: settings.maxCompletionTokens } : {})
                         },
                         stream: true
                     }),
@@ -258,7 +262,7 @@ export function useChatStreaming() {
                         role: msg.role === 'assistant' ? 'assistant' : 'user',
                         content: msg.content
                     })).concat({ role: 'user', content: message }),
-                    max_tokens: Math.min(settings.maxTokens || 4096, 4096),
+                    max_tokens: settings.maxCompletionTokens || 8192,  // 使用設定的單次輸出上限
                     temperature: settings.temperature ?? 0.7,
                     top_p: settings.topP ?? 0.9,
                     top_k: settings.topK ?? 40,
@@ -266,7 +270,7 @@ export function useChatStreaming() {
                     system: finalSystemPrompt
                 }
 
-                response = await fetch(chatUrl, {
+                response = await fetch(actualChatUrl, {
                     method: 'POST',
                     headers,
                     body: JSON.stringify(payload),
@@ -314,11 +318,11 @@ export function useChatStreaming() {
                     stream: true
                 }
 
-                if (settings.maxTokens && settings.maxTokens > 0) {
-                    payload.max_tokens = Math.min(settings.maxTokens, 4096)
-                }
+                // OpenAI 相容 API 的單次輸出上限（使用設定值）
+                // 注意：這不是 context size，而是單次生成的 max_tokens
+                payload.max_tokens = settings.maxCompletionTokens || 8192
 
-                response = await fetch(chatUrl, {
+                response = await fetch(actualChatUrl, {
                     method: 'POST',
                     headers,
                     body: JSON.stringify(payload),

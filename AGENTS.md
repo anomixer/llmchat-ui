@@ -49,6 +49,7 @@ src/
 │   ├── url.ts                   # resolveEndpoints：端點解析與 URL 清理（/v1、/chat/completions 等後綴）
 │   ├── providers.ts             # ProviderType 與 AVAILABLE_PROVIDERS 定義
 │   ├── connectionDiagnostics.ts # 連線錯誤診斷（CORS／混合內容／私有網路存取分類 + 修復指引）
+│   ├── devProxy.ts              # 開發環境 Proxy URL 轉換（所有 HTTP(S) API URL 統一走 /proxy/api 動態代理）
 │   └── id.ts                    # makeMessageId()（時間戳 + 遞增計數，防同毫秒碰撞）
 ├── i18n/index.ts                # i18next 初始化
 └── locales/*.json               # 五語系：zh-TW / zh-CN / en / ja / ko
@@ -258,6 +259,54 @@ LLMChat-UI 在瀏覽器端直接向外部 LLM API 發送請求。本節記錄請
 ## 📜 更新日誌
 
 （原 `CHANGELOG.md` 全文整併）
+
+### v261221 (2026-12-21)
+
+- 🎨 **新增「單次輸出 Token 上限」參數與 UI 重新設計**：
+  - 新增 `maxCompletionTokens` 參數，預設值為 Max Context Size 的一半（例：8192→4096、262144→131072，最低 256），獨立控制單次回覆的最大長度，解決「每次對話只生成約 4000 tokens 就停」的問題。
+  - 當 Max Context Size 被手動修改或自動取得模型 context 時，Max Completion Tokens 同步重算為一半；輸入框的 `max` 也同步調整為 Max Context Size 的一半。
+  - 重新設計進階參數 UI 為美觀的 2 行佈局：
+    - 第一行：3 個滑桿（Temperature / Top P / Top K），桌面 1/3 寬，每個參數值以藍色粗體顯示。
+    - 第二行：2 個數字輸入框（Max Context Size / Max Completion Tokens），桌面 1/2 寬。
+  - 每個參數下方加入清楚的 Hint 說明文字（灰色小字），如「對話歷史總長度 (Ollama 用 num_ctx)」、「單次回覆最大長度 (OpenAI/Anthropic 用 max_tokens)」。
+- 🤖 **自動獲取模型 Context Size**：
+  - Ollama：先呼叫 `/api/ps` 讀取目前選定（或第一個）已載入模型的實際 `context_length`；模型未載入時才呼叫 `/api/show` 取得 Modelfile 明確設定的 `num_ctx`，並自動填入 Max Context Size 與一半的 Max Completion Tokens；即使目前模型仍在清單中，按「獲取模型」也會重新抓取並填入最新值。
+  - Custom Provider／OpenAI 相容 Provider：取得模型列表時保留並解析各模型的 context metadata（`context_length`、`context_window`、`max_context_length`、`max_model_len` 等）；缺少時再靜默探測 `/models/{id}`、Ollama `/api/ps`／`/api/show`、vLLM `/props`、LM Studio `/api/v0/models`。找不到任何 context 資訊時保留現值。
+  - 不採用 Ollama `model_info` 的 `<architecture>.context_length` 作為填入值，因為那是模型原生上限（例如 1M），不一定等於 Ollama 引擎實際載入的 context size（例如 256K）。
+  - 切換模型時，同樣自動抓取該模型的 context size 並更新 UI。
+  - 靜默失敗：若 API 呼叫失敗、模型 API 未提供 context 資訊或 Provider 不支援探測（例如 OpenAI／Anthropic 官方 API），不影響使用者體驗，保持現有值。
+- 🐛 **修正開發模式各 Provider（本地引擎＋Custom Provider＋遠端 API）仍遇 CORS**：
+  - `getProxiedUrl()` 於 `npm run dev` 時，將**所有** HTTP(S) API URL（含 Ollama／vLLM／SGLang／LM Studio／llama-server 任何埠口或主機、Custom Provider、遠端 OpenAI 相容 API）統一轉為 `/proxy/api?target=<encoded URL>`；不再依賴寫死的預設埠口對照表，正式部署（production build）仍直接使用原始 URL。
+  - `vite.config.js` 移除靜態 `server.proxy` 埠口表，改以 `devApiProxy` middleware 透過 Node `http`／`https` 動態轉發，支援 request body、`Authorization` 等 header 與 SSE 串流，並在瀏覽器中止請求時終止 upstream 連線。
+  - 呼叫端改為先以原始 URL 執行 `resolveEndpoints()` 算出 models／chat 端點，再對最終 URL 使用 `getProxiedUrl()`（Provider 設定、主畫面模型清單與 `useChatStreaming` 全部套用），避免 proxy 包裝破壞 `/v1` 路徑判斷。
+  - `npm run dev` 後需重啟 Vite dev server（`vite.config.js` 變更不會熱重載）；部署後仍需由 API 端設定 CORS。
+- 🐛 **修正單次輸出長度限制 Bug**：
+  - **Anthropic 格式**：從硬編碼 `max_tokens: 4096` 改為使用 `settings.maxCompletionTokens`。
+  - **OpenAI 相容格式**：從硬編碼 `max_tokens: 8192` 改為使用 `settings.maxCompletionTokens`。
+  - **Ollama 格式**：串流請求的 `num_predict` 改為使用 `settings.maxCompletionTokens`，與 `num_ctx`（Context Size）分離。
+  - 徹底解決「對話生成到 4000 左右就停止」的根本原因（之前誤把「單次輸出上限」與「總 Context Size」混淆）。
+- 🗂️ **完整資料流與持久化**：
+  - `ProviderSettings` 傳遞 `maxCompletionTokens` → `App.tsx` 儲存至 `localStorage`（`adminProviderSettings`）→ `useChatStreaming` 使用於實際 API 請求。
+  - 補齊 `App.tsx` 所有同步點（初始狀態、預設設定、模型載入同步、`/compact` 壓縮設定），確保 `maxCompletionTokens` 不會在狀態同步時被重置為預設值。
+  - 所有參數（`maxTokens` / `maxCompletionTokens` / `temperature` / `topP` / `topK`）正確儲存與讀取。
+- 🌐 **語系更新**：五語系（zh-TW／zh-CN／en／ja／ko）補齊 `maxCompletionTokens` / `contextSizeHint` / `maxCompletionTokensHint` 等 key，將 `admin.llm.contextSize` 標籤翻譯為各語系（最大上下文視窗／最大上下文窗口／Max Context Size／最大コンテキストウィンドウ／최대 컨텍스트 윈도우），更新 `maxCompletionTokensHint` 說明「預設為 Max Context Size 的一半」，並同步更新 `settings.parameters.maxTokens` 的 Context Window 說明，0 缺口。
+- 🧹 **程式碼清理**：移除 `App.tsx` 模型載入失敗時的無意義 `local-model` placeholder，改為空陣列（使用者可手動輸入模型名稱）。
+
+---
+
+### v261205 (2026-12-05)
+
+- 🚀 **開發環境 Vite Proxy 自動轉發，完全解決本地 CORS 問題**：
+  - **痛點**：本地 `npm run dev` 在 `localhost:3000`，打任何其他端口的本地 LLM 引擎（Ollama `11434`、vLLM `8000`、SGLang `30000`、LM Studio `1234`、llama-server `8080` 等）都是跨來源請求（不同端口），全部會遇到 CORS 預檢失敗。
+  - **解決方案**：在 `vite.config.js` 加入開發環境 Proxy 轉發（`/proxy/ollama` → `http://127.0.0.1:11434` 等 6 個本地引擎端點），前端自動偵測開發環境並將本地 URL 轉為 proxy 路徑。
+  - **新增檔案**：`src/utils/devProxy.ts`，提供 `getProxiedUrl()` 自動轉換（開發環境返回 `/proxy/*`，生產環境返回原 URL）。
+  - **修改檔案**：`src/components/ProviderSettings.tsx` 與 `src/hooks/useChatStreaming.ts` 匯入並使用 `getProxiedUrl()`，連線測試、模型獲取、對話請求全部自動走 proxy。
+  - **效果**：
+    - ✅ 本地開發 `npm run dev` **完全不用設定 CORS**（Ollama 不用 `OLLAMA_ORIGINS`，vLLM 不用 `--allowed-origins`），只要本地引擎在預設端口執行，前端自動透過 Vite proxy 轉發。
+    - ⚠️ GitHub Pages／Vercel／Netlify 等靜態部署後，proxy 機制失效（沒有 Vite dev server），仍需依照 v261204 的 CORS 設定指引啟動各引擎。
+  - 📝 文件更新：README 雙語新增「開發環境優勢」章節，詳列支援的預設端口與自動轉換機制，並提醒部署環境 proxy 失效需設定 CORS。
+
+---
 
 ### v261204 (2026-12-04)
 

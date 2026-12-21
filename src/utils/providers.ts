@@ -166,7 +166,7 @@ export const AVAILABLE_PROVIDERS = [
         name: 'Ollama',
         type: 'ollama',
         baseUrl: 'http://127.0.0.1:11434',
-        description: '本地 Ollama 服務（支援 llama, qwen, deepseek 等）',
+        description: '本地 Ollama 服務（支援 llama, qwen, deepseek 等）【開發模式自動使用 proxy】',
         requiresApiKey: false,
         modelPlaceholder: 'llama3.2, qwen2.5, deepseek-r1'
     },
@@ -174,7 +174,7 @@ export const AVAILABLE_PROVIDERS = [
         name: 'vLLM',
         type: 'vllm',
         baseUrl: 'http://127.0.0.1:8000/v1',
-        description: 'vLLM 高效能本地推理服務',
+        description: 'vLLM 高效能本地推理服務【開發模式自動使用 proxy】',
         requiresApiKey: false,
         modelPlaceholder: '（自動從服務獲取）'
     },
@@ -182,7 +182,7 @@ export const AVAILABLE_PROVIDERS = [
         name: 'SGLang',
         type: 'sglang',
         baseUrl: 'http://127.0.0.1:30000/v1',
-        description: 'SGLang 本地推理服務',
+        description: 'SGLang 本地推理服務【開發模式自動使用 proxy】',
         requiresApiKey: false,
         modelPlaceholder: '（自動從服務獲取）'
     },
@@ -190,7 +190,7 @@ export const AVAILABLE_PROVIDERS = [
         name: 'LM Studio',
         type: 'lm-studio',
         baseUrl: 'http://127.0.0.1:1234/v1',
-        description: 'LM Studio 本地 GUI 推理服務',
+        description: 'LM Studio 本地 GUI 推理服務【開發模式自動使用 proxy】',
         requiresApiKey: false,
         modelPlaceholder: '（自動從服務獲取）'
     },

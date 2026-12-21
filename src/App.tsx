@@ -14,6 +14,7 @@ import { useAutoScroll } from './hooks/useAutoScroll'
 import { useApplyThemeClasses, usePrefersColorSchemeSync } from './hooks/useThemeEffects'
 import { ProviderSettings } from './components/ProviderSettings'
 import { resolveEndpoints } from './utils/url'
+import { getProxiedUrl } from './utils/devProxy'
 import { makeMessageId } from './utils/id'
 
 interface ChatSettings {
@@ -21,6 +22,7 @@ interface ChatSettings {
     model: string
     temperature: number
     maxTokens: number
+    maxCompletionTokens: number
     apiUrl: string
     apiKey: string
     topP: number
@@ -31,6 +33,12 @@ interface ChatSettings {
 }
 
 import { AVAILABLE_PROVIDERS } from './utils/providers'
+
+// 單次輸出上限預設為 Max Context Size 的一半（最低 256）
+const getHalfContextSize = (contextSize: number): number => {
+    if (!Number.isFinite(contextSize) || contextSize <= 0) return 256
+    return Math.max(256, Math.floor(contextSize / 2))
+}
 
 const App: React.FC = () => {
     const { t, i18n } = useTranslation()
@@ -135,6 +143,7 @@ const App: React.FC = () => {
                     model: parsed.model || '',
                     temperature: parsed.temperature ?? 0.7,
                     maxTokens: parsed.maxTokens ?? 8192,
+                    maxCompletionTokens: parsed.maxCompletionTokens ?? getHalfContextSize(parsed.maxTokens ?? 8192),
                     apiUrl: parsed.baseUrl ?? 'http://127.0.0.1:11434',
                     apiKey: parsed.apiKey || '',
                     topP: parsed.topP ?? 0.9,
@@ -151,6 +160,7 @@ const App: React.FC = () => {
             model: import.meta.env.VITE_DEFAULT_MODEL || '',
             temperature: 0.7,
             maxTokens: 8192,
+            maxCompletionTokens: 4096,
             apiUrl: import.meta.env.VITE_OLLAMA_API_URL || 'http://127.0.0.1:11434',
             apiKey: import.meta.env.VITE_DEFAULT_API_KEY || '',
             topP: 0.9,
@@ -171,6 +181,7 @@ const App: React.FC = () => {
             model: '',
             temperature: 0.7,
             maxTokens: 8192,
+            maxCompletionTokens: 4096,
             apiUrl: '',
             apiKey: '',
             topP: 0.9,
@@ -251,6 +262,7 @@ const App: React.FC = () => {
                 model: import.meta.env.VITE_DEFAULT_MODEL || '',
                 temperature: 0.7,
                 maxTokens: 8192,
+                maxCompletionTokens: 4096,
                 topP: 0.9,
                 topK: 40,
                 showTokenStats: true,
@@ -287,6 +299,7 @@ const App: React.FC = () => {
 
             let models: Array<{ id: string; name: string }> = []
             const { modelsUrl, isOllamaNative } = resolveEndpoints(providerType, apiUrl)
+            const actualModelsUrl = getProxiedUrl(modelsUrl)
 
             try {
                 if (isOllamaNative) {
@@ -296,7 +309,7 @@ const App: React.FC = () => {
                     } else {
                         headers['X-Requested-With'] = 'XMLHttpRequest'
                     }
-                    const response = await fetch(modelsUrl, {
+                    const response = await fetch(actualModelsUrl, {
                         method: 'GET',
                         headers
                     })
@@ -317,7 +330,7 @@ const App: React.FC = () => {
                     if (apiKey) {
                         headers['x-api-key'] = apiKey
                     }
-                    const response = await fetch(modelsUrl, {
+                    const response = await fetch(actualModelsUrl, {
                         method: 'GET',
                         headers
                     })
@@ -338,7 +351,7 @@ const App: React.FC = () => {
                         // Ollama 系保留自訂標頭觸發 CORS 預檢；其他 OpenAI 相容服務用簡單請求，減少 CORS 失敗條件
                         headers['X-Requested-With'] = 'XMLHttpRequest'
                     }
-                    const response = await fetch(modelsUrl, {
+                    const response = await fetch(actualModelsUrl, {
                         method: 'GET',
                         headers
                     })
@@ -418,9 +431,9 @@ const App: React.FC = () => {
                         { id: 'moonshot-v1-32k', name: 'moonshot-v1-32k' }
                     ]
                 } else {
-                    models = [
-                        { id: 'local-model', name: 'local-model' }
-                    ]
+                    // 本地引擎（vLLM / SGLang / LM Studio / llama-server / custom）
+                    // 無法取得模型清單時，不加入預設 placeholder，讓使用者手動輸入
+                    models = []
                 }
             }
 
@@ -443,6 +456,7 @@ const App: React.FC = () => {
                             apiKey: parsed.apiKey || prev.apiKey,
                             temperature: parsed.temperature || prev.temperature,
                             maxTokens: parsed.maxTokens || prev.maxTokens,
+                            maxCompletionTokens: parsed.maxCompletionTokens || (parsed.maxTokens ? getHalfContextSize(parsed.maxTokens) : prev.maxCompletionTokens),
                             topP: parsed.topP || prev.topP,
                             topK: parsed.topK || prev.topK,
                             visionModel: parsed.visionModel || prev.visionModel
@@ -454,6 +468,7 @@ const App: React.FC = () => {
                             apiKey: parsed.apiKey || prev.apiKey,
                             temperature: parsed.temperature || prev.temperature,
                             maxTokens: parsed.maxTokens || prev.maxTokens,
+                            maxCompletionTokens: parsed.maxCompletionTokens || (parsed.maxTokens ? getHalfContextSize(parsed.maxTokens) : prev.maxCompletionTokens),
                             topP: parsed.topP || prev.topP,
                             topK: parsed.topK || prev.topK,
                             visionModel: parsed.visionModel || prev.visionModel
@@ -511,6 +526,7 @@ const App: React.FC = () => {
                 model: '',
                 temperature: 0.7,
                 maxTokens: 8192,
+                maxCompletionTokens: 4096,
                 topP: 0.9,
                 topK: 40,
                 showTokenStats: true,
@@ -528,6 +544,7 @@ const App: React.FC = () => {
                         model: parsed.model || '',
                         temperature: parsed.temperature ?? 0.7,
                         maxTokens: parsed.maxTokens ?? 8192,
+                        maxCompletionTokens: parsed.maxCompletionTokens ?? getHalfContextSize(parsed.maxTokens ?? 8192),
                         topP: parsed.topP ?? 0.9,
                         topK: parsed.topK ?? 40,
                         visionModel: parsed.visionModel || ''
@@ -622,6 +639,7 @@ const App: React.FC = () => {
         visionModel?: string
         temperature: number
         maxTokens: number
+        maxCompletionTokens: number
         topP: number
         topK: number
     }) => {
@@ -632,6 +650,7 @@ const App: React.FC = () => {
             model: providerData.model,
             temperature: providerData.temperature,
             maxTokens: providerData.maxTokens,
+            maxCompletionTokens: providerData.maxCompletionTokens,
             topP: providerData.topP,
             topK: providerData.topK,
             visionModel: providerData.visionModel || ''
@@ -645,6 +664,7 @@ const App: React.FC = () => {
             model: providerData.model,
             temperature: providerData.temperature,
             maxTokens: providerData.maxTokens,
+            maxCompletionTokens: providerData.maxCompletionTokens,
             topP: providerData.topP,
             topK: providerData.topK,
             visionModel: providerData.visionModel || ''
@@ -658,6 +678,7 @@ const App: React.FC = () => {
             model: providerData.model,
             temperature: providerData.temperature,
             maxTokens: providerData.maxTokens,
+            maxCompletionTokens: providerData.maxCompletionTokens,
             topP: providerData.topP,
             topK: providerData.topK,
             visionModel: providerData.visionModel || ''
@@ -1139,6 +1160,7 @@ const App: React.FC = () => {
                         apiKey: parsed.apiKey || settings.apiKey,
                         temperature: parsed.temperature ?? settings.temperature,
                         maxTokens: parsed.maxTokens ?? settings.maxTokens,
+                        maxCompletionTokens: parsed.maxCompletionTokens ?? (parsed.maxTokens ? getHalfContextSize(parsed.maxTokens) : settings.maxCompletionTokens),
                         topP: parsed.topP ?? settings.topP,
                         topK: parsed.topK ?? settings.topK
                     }
@@ -1875,6 +1897,7 @@ const App: React.FC = () => {
                                     apiKey: settings.apiKey || '',
                                     temperature: settings.temperature ?? 0.7,
                                     maxTokens: settings.maxTokens ?? 8192,
+                                    maxCompletionTokens: settings.maxCompletionTokens ?? getHalfContextSize(settings.maxTokens ?? 8192),
                                     topP: settings.topP ?? 0.9,
                                     topK: settings.topK ?? 40,
                                     requiresApiKey: AVAILABLE_PROVIDERS.find(p => p.type === (settings.type || 'ollama'))?.requiresApiKey ?? true

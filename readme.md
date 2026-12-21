@@ -16,7 +16,7 @@
 - **多元 AI 供應商連線**：支援本地 Ollama (`http://localhost:11434`)，以及 OpenAI, DeepSeek, Groq 或者是任何自定義的 OpenAI 規格網址。
 - **DeepSeek R1 思考過程顯示**：完整支援流式思考輸出，提供精美的可折疊思考區塊，方便閱讀推理過程。
 - **現代玻璃擬態介面**：極致美學的毛玻璃設計，具備亮色、暗色與隨系統變換的自適應主題，並配備寬敞的 2x2 網格 AI 供應商配置介面。
-- **進階生成參數控制**：支援完整的模型微調參數，包含 Temperature、Top P、Top K 與 Max Context Size。
+- **進階生成參數控制**：支援 Temperature、Top P、Top K、Max Context Size 與 Max Completion Tokens；Max Completion Tokens 預設為 Max Context Size 的一半；獲取 Ollama 模型時會自動從引擎實際載入狀態（`/api/ps`）填入 Max Context Size，Custom Provider／OpenAI 相容端點則讀取模型列表的 context metadata（缺少時探測常見引擎端點）填入，切換或重新取得模型亦同步更新。
 - **Context 用量指示器與對話壓縮**：模型選單旁即時顯示當前對話已消耗的 Token 佔用比例（`xxxK (nnn%)`），並提供 `/compact` 指令（或點擊指示器）將歷史對話自動摘要壓縮，釋放上下文空間、避免長對話爆 Token 上限。
 - **多功能對話輔助**：支援語音辨識輸入、語音朗讀、文字與檔案上傳（作為對話上下文）、程式碼區塊一鍵複製等。
 - **多語系介面**：支援 5 種語言（繁體中文、簡體中文、英文、日文、韓文），可在設定面板即時切換。
@@ -36,27 +36,75 @@
 npm install
 ```
 
-#### 2. 設定預設變數 (可選)
-複製並編輯環境變數檔案以配置預設首頁變數：
-```bash
-cp .env.example .env
-```
-可調整之屬性包括：
-- `VITE_DEFAULT_PROVIDER_TYPE`：預設的供應商類型。
-- `VITE_OLLAMA_API_URL`：預設本地 Ollama API 網址。
-- `VITE_DEFAULT_MODEL`：預設啟用的模型名稱。
-
-#### 3. 啟動開發伺服器
+#### 2. 啟動開發伺服器
 ```bash
 npm run dev
 ```
-在瀏覽器中開啟 `http://localhost:3000` 即可開始使用！
+在瀏覽器中開啟 `http://localhost:3000`
+
+#### 3. 連接 LLM 引擎
+
+**方案 A：本地 Ollama（推薦新手）**
+```bash
+# 另開一個終端，啟動 Ollama（不用設 CORS）
+ollama serve
+
+# 下載模型（如果還沒有）
+ollama pull qwen2.5:7b
+```
+前端：設定 → 配置 API → 選「Ollama」→ URL `http://127.0.0.1:11434` → 測試連接 → 獲取模型 → 儲存
+
+**方案 B：vLLM（高性能推理）**
+```bash
+# 安裝
+pip install vllm
+
+# 啟動（不用設 CORS）
+vllm serve Qwen/Qwen2.5-7B-Instruct
+```
+前端：設定 → 配置 API → 選「vLLM」→ URL `http://127.0.0.1:8000/v1` → 獲取模型 → 儲存
+
+**方案 C：SGLang（快速推理）**
+```bash
+# 安裝
+pip install "sglang[all]"
+
+# 啟動（不用設 CORS）
+python -m sglang.launch_server --model-path Qwen/Qwen2.5-7B-Instruct --port 30000
+```
+前端：設定 → 配置 API → 選「SGLang」→ URL `http://127.0.0.1:30000/v1` → 獲取模型 → 儲存
+
+**方案 D：LM Studio（GUI 圖形介面）**
+1. 下載安裝：https://lmstudio.ai/
+2. Local Server → 選擇模型 → Start Server（端口 1234）
+3. 前端：設定 → 配置 API → 選「LM Studio」→ URL `http://127.0.0.1:1234/v1` → 獲取模型 → 儲存
+
+**方案 E：雲端 API（OpenAI / DeepSeek / Groq）**
+- 取得 API Key（如 https://platform.openai.com/api-keys）
+- 前端：設定 → 配置 API → 選對應供應商 → 填 API Key → 獲取模型 → 儲存
+
+#### 4. 環境變數設定（可選）
+```bash
+cp .env.example .env
+```
+可調整預設供應商、URL、模型名稱等。
+
+**開發環境優勢**：
+- ✅ **自動 Proxy 轉發**：本地 `npm run dev` 時，前端會自動透過 Vite proxy 轉發請求到各本地引擎（Ollama / vLLM / SGLang / LM Studio，任何埠口或主機皆可），**完全避開 CORS 跨來源問題**，無需額外設定 `OLLAMA_ORIGINS` 或 `--allowed-origins`；Custom Provider／遠端 HTTP(S) API URL 也一併透過 `/proxy/api` 動態代理轉發（僅開發模式有效）。
+- ✅ **支援的預設端口**：
+  - Ollama: `http://127.0.0.1:11434`
+  - vLLM: `http://127.0.0.1:8000`
+  - SGLang: `http://127.0.0.1:30000`
+  - LM Studio: `http://127.0.0.1:1234`
+  - llama-server: `http://127.0.0.1:8080`
+- ✅ **自動偵測並轉換**：任何 HTTP(S) API URL（不限於上述預設地址）在開發環境都會自動包裝為 `/proxy/api?target=...`，無需手動修改。
+- ⚠️ **部署環境提醒**：當部署到 GitHub Pages / Vercel / Netlify 等靜態平台後，proxy 機制不再生效，此時仍需依照下方「CORS 與 API 金鑰說明」章節設定各引擎的 CORS 支援。
 
 ### ⚙️ CORS 與 API 金鑰說明
 
 由於本專案為純前端應用：
 1. **本地執行 Ollama**：在本地調用 Ollama 時，必須確保設定環境變數 `OLLAMA_ORIGINS="*"` 啟動，否則瀏覽器會因跨來源請求 (CORS) 阻擋連線。
-2. **雲端 API 密鑰**：若直接在瀏覽器呼叫 OpenAI、Gemini 或 GitHub Models 的官方雲端 API，請確認您的瀏覽器已啟用 CORS 繞過插件（例如安裝 Chrome 擴充套件 「Allow CORS: Access-Control-Allow-Origin」並啟用），或者使用自建的反向代理伺服器（CORS Proxy）以轉發請求。所有密鑰與 Token 將安全儲存於您的本機網頁快取 (`localStorage`)，絕不上傳到任何第三方伺服器。
+2. **雲端 API／Custom Provider／各種本地引擎埠口**：開發模式 (`npm run dev`) 下，所有 HTTP(S) API URL 都會自動透過 Vite dev proxy（`/proxy/api`）轉發，因此不需額外安裝 CORS 繞過插件，也不受本地引擎預設埠口限制；但部署到靜態網站後 proxy 不再生效，仍須確認 API 端允許瀏覽器 CORS，或改用反向代理。所有密鑰與 Token 將安全儲存於您的本機網頁快取 (`localStorage`)，不會上傳到其他第三方伺服器。
 3. **本地推理引擎（vLLM／SGLang／LM Studio）**：
    - **vLLM 預設「完全不允許」瀏覽器跨來源存取**（`allowed_origins` 預設為空清單）。因此從 GitHub Pages／Vercel 等已部署頁面連線本機 vLLM 時，獲取模型與發送對話都會被 CORS 阻擋——**這與 URL 填 `localhost` 或 `127.0.0.1` 無關**，因為阻擋與否取決於「頁面來源」（origin），而不是位址。啟動 vLLM 時需明確放行：
      ```bash

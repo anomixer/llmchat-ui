@@ -3,6 +3,76 @@ import { Check, AlertCircle, Loader2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { resolveEndpoints } from '../utils/url'
 import { describeConnectionError } from '../utils/connectionDiagnostics'
+import { getProxiedUrl, getDevProxyHint } from '../utils/devProxy'
+
+// 從 Ollama /api/show 回應解析 Modelfile 明確設定的 num_ctx。
+// 注意：model_info 的 <architecture>.context_length 是模型原生上限，不代表 Ollama 實際載入的
+// context size（例如模型原生上限 1M、引擎實際只載入 256K），因此不拿它當作填入值。
+const extractOllamaNumCtx = (data: any): number | null => {
+    const params = typeof data?.parameters === 'string' ? data.parameters : ''
+    const numCtxMatch = params.match(/num_ctx\s+(\d+)/)
+    if (!numCtxMatch) return null
+
+    const contextSize = parseInt(numCtxMatch[1], 10)
+    return Number.isFinite(contextSize) && contextSize > 0 ? contextSize : null
+}
+
+const toPositiveInteger = (value: any): number | null => {
+    if (value === undefined || value === null) return null
+    const parsed = typeof value === 'number' ? value : parseInt(String(value), 10)
+    return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : null
+}
+
+// 從 Provider /models 回應的模型物件中擷取 context size。
+// 不同 OpenAI 相容服務欄位名稱不一致，依常見欄位依序嘗試。
+const extractContextSizeFromModelInfo = (model: any): number | null => {
+    if (!model || typeof model !== 'object') return null
+
+    const containers = [model, model.top_provider, model.topProvider, model.meta, model.metadata]
+    const keys = [
+        'context_length',
+        'contextLength',
+        'context_window',
+        'contextWindow',
+        'max_context_length',
+        'maxContextLength',
+        'max_model_len',
+        'maxModelLen',
+        'max_sequence_length',
+        'maxSequenceLength',
+        'max_context_tokens',
+        'maxContextTokens',
+        'context_size',
+        'contextSize',
+        'loaded_context_length'
+    ]
+
+    for (const container of containers) {
+        if (!container || typeof container !== 'object') continue
+        for (const key of keys) {
+            const contextSize = toPositiveInteger(container[key])
+            if (contextSize !== null) return contextSize
+        }
+    }
+    return null
+}
+
+// 單次輸出上限預設為 Max Context Size 的一半（最低維持 UI 下限 256）
+const getHalfContextSize = (contextSize: number): number => {
+    if (!Number.isFinite(contextSize) || contextSize <= 0) return 256
+    return Math.max(256, Math.floor(contextSize / 2))
+}
+
+// 靜默探測 JSON 端點：非 2xx 或網路／CORS 錯誤時回傳 null
+const requestJson = async (url: string, init: RequestInit = {}): Promise<any | null> => {
+    try {
+        const response = await fetch(url, { method: 'GET', ...init })
+        if (!response.ok) return null
+        return await response.json()
+    } catch {
+        return null
+    }
+}
 
 interface Provider {
     name: string
@@ -21,6 +91,7 @@ interface ProviderSettingsProps {
         apiKey: string
         temperature: number
         maxTokens: number
+        maxCompletionTokens: number
         topP: number
         topK: number
         requiresApiKey: boolean
@@ -34,6 +105,7 @@ interface ProviderSettingsProps {
         visionModel: string
         temperature: number
         maxTokens: number
+        maxCompletionTokens: number
         topP: number
         topK: number
     }) => Promise<void>
@@ -56,12 +128,16 @@ export const ProviderSettings: React.FC<ProviderSettingsProps> = ({
     const [visionModel, setVisionModel] = useState(currentProvider.visionModel || '')
     const [temperature, setTemperature] = useState(currentProvider.temperature ?? 0.7)
     const [maxTokens, setMaxTokens] = useState(currentProvider.maxTokens ?? 8192)
+    const [maxCompletionTokens, setMaxCompletionTokens] = useState(
+        currentProvider.maxCompletionTokens ?? getHalfContextSize(currentProvider.maxTokens ?? 8192)
+    )
     const [topP, setTopP] = useState(currentProvider.topP ?? 0.9)
     const [topK, setTopK] = useState(currentProvider.topK ?? 40)
     const [isChecking, setIsChecking] = useState(false)
     const [connectionStatus, setConnectionStatus] = useState<'idle' | 'checking' | 'success' | 'error'>('idle')
     const [connectionMessage, setConnectionMessage] = useState('')
     const [fetchedModels, setFetchedModels] = useState<string[]>([])
+    const [modelContextSizes, setModelContextSizes] = useState<Record<string, number>>({})
     const [isFetchingModels, setIsFetchingModels] = useState(false)
     const [fetchError, setFetchError] = useState('')
     const [isManualInput, setIsManualInput] = useState(true)
@@ -118,7 +194,9 @@ export const ProviderSettings: React.FC<ProviderSettingsProps> = ({
         setConnectionMessage('')
 
         try {
+            // 先依原始 URL 解析端點，再於開發環境透過 proxy 轉發最終 URL
             const { modelsUrl, isOllamaNative } = resolveEndpoints(selectedProvider.type, baseUrl)
+            const actualModelsUrl = getProxiedUrl(modelsUrl)
 
             if (isOllamaNative) {
                 const headers: Record<string, string> = {}
@@ -127,7 +205,7 @@ export const ProviderSettings: React.FC<ProviderSettingsProps> = ({
                 } else {
                     headers['X-Requested-With'] = 'XMLHttpRequest'
                 }
-                const response = await fetch(modelsUrl, {
+                const response = await fetch(actualModelsUrl, {
                     method: 'GET',
                     headers
                 })
@@ -156,7 +234,7 @@ export const ProviderSettings: React.FC<ProviderSettingsProps> = ({
                         headers['X-Requested-With'] = 'XMLHttpRequest'
                     }
                 }
-                const response = await fetch(modelsUrl, {
+                const response = await fetch(actualModelsUrl, {
                     method: 'GET',
                     headers
                 })
@@ -180,13 +258,156 @@ export const ProviderSettings: React.FC<ProviderSettingsProps> = ({
         }
     }
 
+    const applyContextSize = (contextSize: number, modelName: string, source = 'Provider') => {
+        console.log(`[${source}] 模型 ${modelName} 的 context size: ${contextSize}`)
+        setMaxTokens(contextSize)
+        setMaxCompletionTokens(getHalfContextSize(contextSize))
+    }
+
+    // 獲取模型的 context size 資訊
+    const fetchModelContextSize = async (modelName: string) => {
+        if (!modelName) return
+
+        try {
+            const rawBaseUrl = baseUrl.trim().replace(/\/+$/, '')
+            const isOllamaProvider = selectedProvider.type === 'ollama' || selectedProvider.type === 'ollama-cloud'
+
+            const headers: Record<string, string> = {}
+            if (apiKey) {
+                headers['Authorization'] = `Bearer ${apiKey}`
+            } else if (isOllamaProvider) {
+                headers['X-Requested-With'] = 'XMLHttpRequest'
+            }
+
+            if (isOllamaProvider) {
+                // 1. 優先讀取 /api/ps 中「已載入模型」的實際 context_length（引擎實際配置值）
+                const psData = await requestJson(getProxiedUrl(`${rawBaseUrl}/api/ps`), { headers })
+                const runningModel = (psData?.models || []).find(
+                    (m: any) => m.name === modelName || m.model === modelName
+                )
+                const runningContextSize = toPositiveInteger(runningModel?.context_length)
+                if (runningContextSize !== null) {
+                    applyContextSize(runningContextSize, modelName, 'Ollama /api/ps')
+                    return
+                }
+
+                // 2. 模型尚未載入時，只採用 Modelfile parameters 明確設定的 num_ctx；
+                //    不用 model_info.context_length（那是模型原生上限，可能與引擎實際配置不同）。
+                const showData = await requestJson(getProxiedUrl(`${rawBaseUrl}/api/show`), {
+                    method: 'POST',
+                    headers: {
+                        ...headers,
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({ name: modelName })
+                })
+                const contextSize = extractOllamaNumCtx(showData)
+
+                if (contextSize !== null) {
+                    applyContextSize(contextSize, modelName, 'Ollama /api/show')
+                } else {
+                    console.log(`[Ollama] 模型 ${modelName} 未載入且未設定 num_ctx，保持現有值`)
+                }
+                return
+            }
+
+            // 其他 OpenAI 相容 Provider（custom、vLLM、SGLang、LM Studio）：先查模型詳情，再探測各引擎端點
+            const probeTypes = ['custom', 'vllm', 'sglang', 'lm-studio']
+            if (!probeTypes.includes(selectedProvider.type)) return
+
+            const { modelsUrl } = resolveEndpoints(selectedProvider.type, rawBaseUrl)
+
+            // 部分 Gateway 提供 GET /models/{model} 詳情，內含 context_length
+            const detailData = await requestJson(getProxiedUrl(`${modelsUrl}/${encodeURIComponent(modelName)}`), { headers })
+            if (detailData) {
+                const detailModel = detailData?.data && !Array.isArray(detailData.data) ? detailData.data : detailData
+                const contextSize = extractContextSizeFromModelInfo(detailModel)
+                if (contextSize !== null) {
+                    applyContextSize(contextSize, modelName, `${selectedProvider.type} /models detail`)
+                    return
+                }
+            }
+
+            // 推導候選根路徑：移除尾巴 /v1 後的 base root 與遠端 origin
+            const roots = new Set<string>()
+            roots.add(rawBaseUrl.replace(/\/v\d+(?:beta)?\/?$/i, '').replace(/\/+$/, ''))
+            if (/^https?:\/\//i.test(rawBaseUrl)) {
+                try { roots.add(new URL(rawBaseUrl).origin) } catch { /* ignore */ }
+            }
+
+            for (const root of roots) {
+                if (!root) continue
+
+                // Ollama（例如 Custom Provider 指向 Ollama /v1）
+                const psData = await requestJson(getProxiedUrl(`${root}/api/ps`), { headers })
+                if (psData) {
+                    const runningModel = (psData.models || []).find(
+                        (m: any) => m.name === modelName || m.model === modelName
+                    )
+                    const runningContextSize = toPositiveInteger(runningModel?.context_length)
+                    if (runningContextSize !== null) {
+                        applyContextSize(runningContextSize, modelName, 'Ollama /api/ps')
+                        return
+                    }
+
+                    const showData = await requestJson(getProxiedUrl(`${root}/api/show`), {
+                        method: 'POST',
+                        headers: {
+                            ...headers,
+                            'Content-Type': 'application/json'
+                        },
+                        body: JSON.stringify({ name: modelName })
+                    })
+                    const showContextSize = extractOllamaNumCtx(showData)
+                    if (showContextSize !== null) {
+                        applyContextSize(showContextSize, modelName, 'Ollama /api/show')
+                        return
+                    }
+                }
+
+                // vLLM /props
+                const propsData = await requestJson(getProxiedUrl(`${root}/props`), { headers })
+                if (propsData) {
+                    const contextSize = toPositiveInteger(propsData.max_model_len) ??
+                        toPositiveInteger(propsData.max_sequence_length) ??
+                        toPositiveInteger(propsData.context_length)
+                    if (contextSize !== null) {
+                        applyContextSize(contextSize, modelName, 'vLLM /props')
+                        return
+                    }
+                }
+
+                // LM Studio 原生 API
+                const lmStudioData = await requestJson(getProxiedUrl(`${root}/api/v0/models`), { headers })
+                const lmStudioModels = Array.isArray(lmStudioData?.data) ? lmStudioData.data :
+                    (Array.isArray(lmStudioData) ? lmStudioData : [])
+                const lmStudioModel = lmStudioModels.find((m: any) => m?.id === modelName || m?.name === modelName)
+                if (lmStudioModel) {
+                    const contextSize = toPositiveInteger(lmStudioModel.loaded_context_length) ??
+                        toPositiveInteger(lmStudioModel.max_context_length) ??
+                        extractContextSizeFromModelInfo(lmStudioModel)
+                    if (contextSize !== null) {
+                        applyContextSize(contextSize, modelName, 'LM Studio')
+                        return
+                    }
+                }
+            }
+        } catch (error) {
+            console.warn('獲取模型 context size 失敗:', error)
+            // 靜默失敗，不影響使用者體驗
+        }
+    }
+
     // 獲取可用模型列表
     const fetchAvailableModels = async () => {
         setIsFetchingModels(true)
         setFetchError('')
         try {
+            // 先依原始 URL 解析端點，再於開發環境透過 proxy 轉發最終 URL
             const { modelsUrl, isOllamaNative } = resolveEndpoints(selectedProvider.type, baseUrl)
+            const actualModelsUrl = getProxiedUrl(modelsUrl)
             let modelsList: string[] = []
+            let localContextSizes: Record<string, number> = {}
 
             if (isOllamaNative) {
                 const headers: Record<string, string> = {}
@@ -195,7 +416,7 @@ export const ProviderSettings: React.FC<ProviderSettingsProps> = ({
                 } else {
                     headers['X-Requested-With'] = 'XMLHttpRequest'
                 }
-                const response = await fetch(modelsUrl, {
+                const response = await fetch(actualModelsUrl, {
                     method: 'GET',
                     headers
                 })
@@ -213,13 +434,18 @@ export const ProviderSettings: React.FC<ProviderSettingsProps> = ({
                 if (apiKey) {
                     headers['x-api-key'] = apiKey
                 }
-                const response = await fetch(modelsUrl, {
+                const response = await fetch(actualModelsUrl, {
                     method: 'GET',
                     headers
                 })
                 if (response.ok) {
                     const data = await response.json()
-                    modelsList = (data.data || []).map((m: any) => m.id)
+                    const rawModels = data.data || []
+                    modelsList = rawModels.map((m: any) => m.id)
+                    for (const rawModel of rawModels) {
+                        const contextSize = extractContextSizeFromModelInfo(rawModel)
+                        if (rawModel.id && contextSize !== null) localContextSizes[rawModel.id] = contextSize
+                    }
                 } else {
                     throw new Error(`Status ${response.status}`)
                 }
@@ -230,13 +456,19 @@ export const ProviderSettings: React.FC<ProviderSettingsProps> = ({
                 } else if (selectedProvider.type === 'ollama' || selectedProvider.type === 'ollama-cloud') {
                     headers['X-Requested-With'] = 'XMLHttpRequest'
                 }
-                const response = await fetch(modelsUrl, {
+                const response = await fetch(actualModelsUrl, {
                     method: 'GET',
                     headers
                 })
                 if (response.ok) {
                     const data = await response.json()
-                    modelsList = (data.data || []).map((m: any) => m.id)
+                    const rawModels = data.data || []
+                    modelsList = rawModels.map((m: any) => m.id || m.name)
+                    for (const rawModel of rawModels) {
+                        const id = rawModel.id || rawModel.name
+                        const contextSize = extractContextSizeFromModelInfo(rawModel)
+                        if (id && contextSize !== null) localContextSizes[id] = contextSize
+                    }
                 } else {
                     throw new Error(`Status ${response.status}`)
                 }
@@ -244,9 +476,21 @@ export const ProviderSettings: React.FC<ProviderSettingsProps> = ({
 
             if (modelsList.length > 0) {
                 setFetchedModels(modelsList)
+                setModelContextSizes(localContextSizes)
                 setIsManualInput(false)
+
+                // 決定要使用的模型；取得模型清單的同時抓取該模型的 context size 並填入 Max Context Size
+                let selectedModel = model
                 if (!model || !modelsList.includes(model)) {
-                    setModel(modelsList[0])
+                    selectedModel = modelsList[0]
+                    setModel(selectedModel)
+                }
+
+                const knownContextSize = localContextSizes[selectedModel]
+                if (knownContextSize !== undefined) {
+                    applyContextSize(knownContextSize, selectedModel, `${selectedProvider.type} /models`)
+                } else {
+                    await fetchModelContextSize(selectedModel)
                 }
             } else {
                 setFetchError('⚠️ ' + t('admin.llm.fetchModelsEmpty', '未能取得任何可用模型'))
@@ -270,6 +514,7 @@ export const ProviderSettings: React.FC<ProviderSettingsProps> = ({
                 visionModel,
                 temperature,
                 maxTokens,
+                maxCompletionTokens,
                 topP,
                 topK
             })
@@ -388,7 +633,17 @@ export const ProviderSettings: React.FC<ProviderSettingsProps> = ({
                         {!isManualInput && fetchedModels.length > 0 ? (
                             <select
                                 value={model}
-                                onChange={(e) => setModel(e.target.value)}
+                                onChange={async (e) => {
+                                    const selectedModel = e.target.value
+                                    setModel(selectedModel)
+                                    // 優先使用模型列表 metadata 的 context size，沒有時再查詢 Provider
+                                    const knownContextSize = modelContextSizes[selectedModel]
+                                    if (knownContextSize !== undefined) {
+                                        applyContextSize(knownContextSize, selectedModel, `${selectedProvider.type} /models`)
+                                    } else {
+                                        await fetchModelContextSize(selectedModel)
+                                    }
+                                }}
                                 className="flex-1 px-3 py-2 border rounded-md bg-white dark:bg-gray-700 border-gray-300 dark:border-gray-600 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
                             >
                                 {fetchedModels.map(modelName => (
@@ -486,10 +741,14 @@ export const ProviderSettings: React.FC<ProviderSettingsProps> = ({
                 <h3 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-4">
                     {t('admin.llm.advancedParams', '進階參數')}
                 </h3>
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-6">
+                
+                {/* 第一行：3 個滑桿參數 */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-6">
                     {/* Temperature */}
                     <div>
-                        <label className="block text-sm font-medium mb-2">{t('admin.llm.temperature', 'Temperature')}: {temperature}</label>
+                        <label className="block text-sm font-medium mb-2 text-gray-700 dark:text-gray-300">
+                            {t('admin.llm.temperature', 'Temperature')}: <span className="text-blue-600 dark:text-blue-400 font-semibold">{temperature}</span>
+                        </label>
                         <input
                             type="range"
                             min="0"
@@ -497,13 +756,16 @@ export const ProviderSettings: React.FC<ProviderSettingsProps> = ({
                             step="0.1"
                             value={temperature}
                             onChange={(e) => setTemperature(parseFloat(e.target.value))}
-                            className="w-full h-2 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer"
+                            className="w-full h-2 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer accent-blue-600"
                         />
+                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">{t('admin.llm.temperatureHint', '控制輸出隨機性')}</p>
                     </div>
 
                     {/* Top P */}
                     <div>
-                        <label className="block text-sm font-medium mb-2">{t('admin.llm.topP', 'Top P')}: {topP}</label>
+                        <label className="block text-sm font-medium mb-2 text-gray-700 dark:text-gray-300">
+                            {t('admin.llm.topP', 'Top P')}: <span className="text-blue-600 dark:text-blue-400 font-semibold">{topP}</span>
+                        </label>
                         <input
                             type="range"
                             min="0"
@@ -511,13 +773,16 @@ export const ProviderSettings: React.FC<ProviderSettingsProps> = ({
                             step="0.05"
                             value={topP}
                             onChange={(e) => setTopP(parseFloat(e.target.value))}
-                            className="w-full h-2 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer"
+                            className="w-full h-2 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer accent-blue-600"
                         />
+                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">{t('admin.llm.topPHint', '核心採樣機率')}</p>
                     </div>
 
                     {/* Top K */}
                     <div>
-                        <label className="block text-sm font-medium mb-2">{t('admin.llm.topK', 'Top K')}: {topK}</label>
+                        <label className="block text-sm font-medium mb-2 text-gray-700 dark:text-gray-300">
+                            {t('admin.llm.topK', 'Top K')}: <span className="text-blue-600 dark:text-blue-400 font-semibold">{topK}</span>
+                        </label>
                         <input
                             type="range"
                             min="1"
@@ -525,22 +790,57 @@ export const ProviderSettings: React.FC<ProviderSettingsProps> = ({
                             step="1"
                             value={topK}
                             onChange={(e) => setTopK(parseInt(e.target.value))}
-                            className="w-full h-2 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer"
+                            className="w-full h-2 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer accent-blue-600"
                         />
+                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">{t('admin.llm.topKHint', '候選 Token 數量')}</p>
                     </div>
+                </div>
 
+                {/* 第二行：2 個數字輸入框 */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                     {/* Context Size */}
                     <div>
-                        <label className="block text-sm font-medium mb-2">{t('admin.llm.contextSize', 'Max Context Size')}: {maxTokens}</label>
+                        <label className="block text-sm font-medium mb-2 text-gray-700 dark:text-gray-300">
+                            {t('admin.llm.contextSize', '最大上下文視窗')}
+                        </label>
                         <input
                             type="number"
                             min="256"
                             max="262144"
                             step="256"
                             value={maxTokens}
-                            onChange={(e) => setMaxTokens(parseInt(e.target.value))}
-                            className="w-full px-3 py-2 border rounded-md bg-white dark:bg-gray-700 border-gray-300 dark:border-gray-600 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                            onChange={(e) => {
+                                const nextMaxTokens = parseInt(e.target.value)
+                                setMaxTokens(nextMaxTokens)
+                                if (Number.isFinite(nextMaxTokens) && nextMaxTokens > 0) {
+                                    setMaxCompletionTokens(getHalfContextSize(nextMaxTokens))
+                                }
+                            }}
+                            className="w-full px-4 py-2.5 border rounded-md bg-white dark:bg-gray-700 border-gray-300 dark:border-gray-600 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                         />
+                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">{t('admin.llm.contextSizeHint', '對話歷史總長度 (Ollama 用 num_ctx)')}</p>
+                    </div>
+
+                    {/* Max Completion Tokens */}
+                    <div>
+                        <label className="block text-sm font-medium mb-2 text-gray-700 dark:text-gray-300">
+                            {t('admin.llm.maxCompletionTokens', 'Max Completion Tokens')}
+                        </label>
+                        <input
+                            type="number"
+                            min="256"
+                            max={getHalfContextSize(maxTokens)}
+                            step="128"
+                            value={maxCompletionTokens}
+                            onChange={(e) => {
+                                const nextValue = parseInt(e.target.value)
+                                if (Number.isFinite(nextValue)) {
+                                    setMaxCompletionTokens(Math.min(Math.max(nextValue, 256), getHalfContextSize(maxTokens)))
+                                }
+                            }}
+                            className="w-full px-4 py-2.5 border rounded-md bg-white dark:bg-gray-700 border-gray-300 dark:border-gray-600 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                        />
+                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">{t('admin.llm.maxCompletionTokensHint', '單次回覆最大長度，預設為 Max Context Size 的一半 (OpenAI/Anthropic 用 max_tokens；Ollama 用 num_predict)')}</p>
                     </div>
                 </div>
             </div>
